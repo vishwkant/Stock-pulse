@@ -681,15 +681,20 @@ class MarketDataService:
                 )
                 db.add(log_entry)
 
-                # Upsert recent candles (last 10) into MarketDataRecord
-                for pt in clean_points[-10:]:
-                    existing = db.query(MarketDataRecord).filter(
-                        MarketDataRecord.ticker == clean_ticker,
-                        MarketDataRecord.market == clean_market,
-                        MarketDataRecord.record_date == pt["date"]
-                    ).first()
-                    if not existing:
-                        db.add(MarketDataRecord(
+                # Upsert recent candles (last 10) into MarketDataRecord in a single query
+                recent_points = clean_points[-10:]
+                if recent_points:
+                    recent_dates = [pt["date"] for pt in recent_points]
+                    existing_dates = {
+                        row[0]
+                        for row in db.query(MarketDataRecord.record_date).filter(
+                            MarketDataRecord.ticker == clean_ticker,
+                            MarketDataRecord.market == clean_market,
+                            MarketDataRecord.record_date.in_(recent_dates),
+                        ).all()
+                    }
+                    new_records = [
+                        MarketDataRecord(
                             ticker=clean_ticker,
                             market=clean_market,
                             record_date=pt["date"],
@@ -700,7 +705,12 @@ class MarketDataService:
                             volume=pt["volume"],
                             data_source=data_source,
                             retrieved_at=datetime.utcnow()
-                        ))
+                        )
+                        for pt in recent_points
+                        if pt["date"] not in existing_dates
+                    ]
+                    if new_records:
+                        db.add_all(new_records)
                 db.commit()
             except Exception as db_err:
                 db.rollback()
